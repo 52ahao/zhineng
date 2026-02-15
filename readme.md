@@ -125,6 +125,7 @@ npm run dev
 
 ## 六、参考链接
 
+- **项目地址**：<https://github.com/52ahao/zhineng>
 - 巴法云入门与协议：<https://cloud.bemfa.com/docs/src/>  
 - 巴法云 MQTT：<https://cloud.bemfa.com/docs/src/mqtt.html>  
 - 巴法云设备接口（HTTP 推送等）：<https://cloud.bemfa.com/docs/src/api_device.html>  

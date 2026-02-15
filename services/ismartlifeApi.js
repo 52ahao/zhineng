@@ -64,11 +64,23 @@ export async function refreshToken() {
     headers: getHeaders(),
     body,
   });
-  const data = await res.json();
+  let data;
+  try {
+    data = await res.json();
+  } catch (e) {
+    const text = await res.text().catch(() => '');
+    console.warn('[回水器] 刷新 token 响应非 JSON:', res.status, text?.slice(0, 200));
+    throw new Error(`刷新 token 响应异常: HTTP ${res.status}`);
+  }
   if (!data.success || !data.result?.access_token) {
-    const msg = data.msg || data.message || data.result?.msg || '刷新 token 失败';
-    const code = data.code != null ? ` (code=${data.code})` : '';
-    throw new Error(msg + code);
+    const code = data.code;
+    const msg = data.msg || data.message || (typeof data.result === 'object' && data.result?.msg) || '刷新 token 失败';
+    if (code === 1011 && config.ismartlife.openId) {
+      console.log('[回水器] refresh_token 失效(1011)，尝试用 open_id 重新拉取 token');
+      return syncToken();
+    }
+    console.warn('[回水器] 刷新 token 失败，平台返回:', JSON.stringify(data));
+    throw new Error(msg + (code != null ? ` (code=${code})` : ''));
   }
   currentAccessToken = data.result.access_token;
   if (data.result.refresh_token) currentRefreshToken = data.result.refresh_token;
@@ -76,6 +88,42 @@ export async function refreshToken() {
     accessToken: currentAccessToken,
     refreshToken: currentRefreshToken,
   });
+  return data.result;
+}
+
+/** 用微信 open_id 拉取新 token（无需旧 token），refresh 失效(1011)时自动调用 */
+export async function syncToken() {
+  const openId = config.ismartlife.openId;
+  if (!openId) throw new Error('未配置 ISMARTLIFE_OPEN_ID，无法自动拉取 token');
+  const body = JSON.stringify({
+    action: 'user.wx-applet.synchronization',
+    params: { open_id: openId, app_schema: config.ismartlife.appSchema || 'cloud' },
+  });
+  const res = await fetch(BASE, {
+    method: 'POST',
+    headers: getHeaders(),
+    body,
+  });
+  let data;
+  try {
+    data = await res.json();
+  } catch (e) {
+    const text = await res.text().catch(() => '');
+    console.warn('[回水器] synchronization 响应非 JSON:', res.status, text?.slice(0, 200));
+    throw new Error(`拉取 token 响应异常: HTTP ${res.status}`);
+  }
+  if (!data.success || !data.result?.access_token) {
+    const msg = data.msg || data.message || 'open_id 拉取 token 失败';
+    console.warn('[回水器] synchronization 失败，平台返回:', JSON.stringify(data));
+    throw new Error(msg + (data.code != null ? ` (code=${data.code})` : ''));
+  }
+  currentAccessToken = data.result.access_token;
+  if (data.result.refresh_token) currentRefreshToken = data.result.refresh_token;
+  await tokenStore.saveTokens({
+    accessToken: currentAccessToken,
+    refreshToken: currentRefreshToken,
+  });
+  console.log('[回水器] 已通过 open_id 重新拉取 token');
   return data.result;
 }
 
@@ -104,7 +152,7 @@ export async function setRecirculatorPower(on) {
   console.log(`[回水器] 操作: ${op} (on1=${commands[0].value})`);
   let data = await deviceControl(commands);
   if (!data.success && isTokenExpired(data)) {
-    console.log('[回水器] token 过期(code=%s)，刷新后重试', data.code);
+    console.log('[回水器] token 过期(code=%s)，刷新或拉取后重试', data.code);
     const refreshed = await refreshToken();
     currentAccessToken = refreshed.access_token;
     data = await deviceControl(commands, currentAccessToken);

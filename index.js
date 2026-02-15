@@ -1,21 +1,51 @@
 import app from './app.js';
 import { config } from './config.js';
-import { connect as connectMqtt, onMessage } from './services/bemfaMqtt.js';
+import { connect as connectMqtt, onMessage, onReconnect } from './services/bemfaMqtt.js';
 import { setRecirculatorPower, initTokenStore, refreshToken } from './services/ismartlifeApi.js';
+
+const MAX_RETRIES = 3;
+const RETRY_DELAY_MS = 2000;
+
+/** 上次语音控制失败时的指令，MQTT 重连后重试 */
+let lastFailedVoiceCommand = null;
+
+function runVoiceControl(on, attempt = 1) {
+  setRecirculatorPower(on)
+    .then((res) => {
+      if (res.success) {
+        lastFailedVoiceCommand = null;
+        console.log(`[语音联动] 回水器已${on ? '开' : '关'}，平台 result=${res.result}`);
+      } else {
+        tryRetryOrSave(on, attempt, res.msg || res.message);
+      }
+    })
+    .catch((e) => tryRetryOrSave(on, attempt, e.message, e));
+}
+
+function tryRetryOrSave(on, attempt, message, err) {
+  lastFailedVoiceCommand = { on };
+  if (attempt < MAX_RETRIES) {
+    console.warn(`[语音联动] 第 ${attempt} 次失败，${RETRY_DELAY_MS / 1000} 秒后重试:`, message);
+    setTimeout(() => runVoiceControl(on, attempt + 1), RETRY_DELAY_MS);
+  } else {
+    console.error('[语音联动] 回水器异常（已重试 ' + MAX_RETRIES + ' 次）:', message, err || '');
+  }
+}
+
+onReconnect(() => {
+  if (!lastFailedVoiceCommand) return;
+  const { on } = lastFailedVoiceCommand;
+  console.log('[语音联动] MQTT 已重连，重试上次失败操作:', on ? '开' : '关');
+  lastFailedVoiceCommand = null;
+  runVoiceControl(on, 1);
+});
 
 onMessage(({ topic, msg }) => {
   console.log(`[智能家居] 主题 ${topic} 收到: ${msg}`);
 
-  // 语音控制：指定主题的 on/off 联动回水器
   const voiceTopic = config.bemfa.topicRecirculator;
   if (voiceTopic && topic === voiceTopic && (msg === 'on' || msg === 'off')) {
-    const on = msg === 'on';
-    setRecirculatorPower(on)
-      .then((res) => {
-        if (res.success) console.log(`[语音联动] 回水器已${on ? '开' : '关'}，平台 result=${res.result}`);
-        else console.warn('[语音联动] 回水器控制失败:', res.message, '完整响应:', res);
-      })
-      .catch((e) => console.error('[语音联动] 回水器异常:', e.message, e));
+    runVoiceControl(msg === 'on', 1);
   }
 });
 

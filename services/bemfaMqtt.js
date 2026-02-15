@@ -4,6 +4,8 @@ import { config } from '../config.js';
 /** 巴法云 MQTT：用 uid 作为 clientId，订阅主题以接收消息 */
 let client = null;
 const messageHandlers = new Set();
+const reconnectedHandlers = new Set();
+let hadConnected = false;
 
 export function getClient() {
   return client;
@@ -16,6 +18,12 @@ export function isConnected() {
 export function onMessage(handler) {
   if (typeof handler === 'function') messageHandlers.add(handler);
   return () => messageHandlers.delete(handler);
+}
+
+/** 重连后触发（断线后再次 connect 时调用），用于重试失败的操作 */
+export function onReconnect(handler) {
+  if (typeof handler === 'function') reconnectedHandlers.add(handler);
+  return () => reconnectedHandlers.delete(handler);
 }
 
 export function connect() {
@@ -33,11 +41,18 @@ export function connect() {
     clean: true,
     reconnectPeriod: 5000,
     connectTimeout: 10000,
-    /** 巴法云对空闲连接较敏感，缩短保活间隔避免 Keepalive timeout 断线 */
-    keepalive: 30,
+    keepalive: mqttOpts.keepalive ?? 15,
   });
 
   client.on('connect', () => {
+    if (hadConnected) {
+      console.log('[Bemfa MQTT] 已重连');
+      reconnectedHandlers.forEach((fn) => {
+        try { fn(); } catch (e) { console.error('[Bemfa MQTT] 重连回调异常:', e); }
+      });
+    } else {
+      hadConnected = true;
+    }
     console.log('[Bemfa MQTT] 已连接');
     if (topics.length) {
       topics.forEach((topic) => {
